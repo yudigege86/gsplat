@@ -144,12 +144,28 @@ def split(
     scales = torch.exp(params["scales"][sel])
     quats = F.normalize(params["quats"][sel], dim=-1)
     rotmats = normalized_quat_to_rotmat(quats)  # [N, 3, 3]
-    samples = torch.einsum(
-        "nij,nj,bnj->bni",
-        rotmats,
-        scales,
-        torch.randn(2, len(scales), 3, device=device),
-    )  # [2, N, 3]
+    # samples = torch.einsum(
+    #     "nij,nj,bnj->bni",
+    #     rotmats,
+    #     scales,
+    #     torch.randn(2, len(scales), 3, device=device),
+    # )  # [2, N, 3]
+
+    # Sample from a full covariance Gaussian using MultivariateNormal.
+    # Equivalent to rotating axis-aligned stds in the local frame.
+    cov = (
+        rotmats
+        @ torch.diag_embed(scales**2)
+        @ rotmats.transpose(-1, -2)
+    )  # [N, 3, 3]
+    # Enforce symmetry and add a tiny jitter for numerical stability.
+    cov = 0.5 * (cov + cov.transpose(-1, -2))
+    cov = cov + torch.eye(3, device=device).unsqueeze(0) * 1e-5
+    mvn = torch.distributions.MultivariateNormal(
+        loc=torch.zeros(len(scales), 3, device=device),
+        covariance_matrix=cov,
+    )
+    samples = mvn.sample((2,))  # [2, N, 3]
 
     def param_fn(name: str, p: Tensor) -> Tensor:
         repeats = [2] + [1] * (p.dim() - 1)
